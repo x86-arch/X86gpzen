@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<meta name="referrer" content="no-referrer">
+<title>Bayar QRIS - AnD 88</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Roboto,sans-serif;background:#f4f1ea;color:#1e1b16}
+main{max-width:420px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:20px;margin:4px 0 2px}.kecil{font-size:13px;color:#6b645a}
+.kartu{background:#fff;border-radius:14px;padding:18px;margin-top:14px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.nominal{font-size:30px;font-weight:700;letter-spacing:.5px;margin:4px 0}
+.baris{display:flex;justify-content:space-between;font-size:14px;padding:5px 0;border-bottom:1px solid #eee}.baris:last-child{border:0}
+#qr{display:block;width:100%;max-width:320px;margin:8px auto;image-rendering:pixelated;background:#fff}
+.tombol{display:block;width:100%;text-align:center;background:#1f6f43;color:#fff;text-decoration:none;font-weight:600;padding:13px;border-radius:10px;margin-top:10px}
+.peringatan{background:#fff4d6;border:1px solid #e8c766;border-radius:10px;padding:10px 12px;font-size:14px;margin-top:12px}
+.galat{background:#fde2e1;border:1px solid #e08b86;color:#7a1c16;border-radius:12px;padding:16px;font-size:16px;margin-top:16px}
+ol{padding-left:20px;font-size:14px;line-height:1.5}
+</style>
+</head>
+<body>
+<main>
+<h1>Pembayaran QRIS</h1>
+<div class="kecil">AnD 88 &middot; Ayam potong</div>
+<div id="isi"></div>
+</main>
+<script>
+// Pembuat QR Code mandiri (mode byte, koreksi galat M), mengikuti standar ISO 18004. Tanpa pustaka luar.
+var QRB = (function () {
+var ECC_M = [-1, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28];
+var BLK_M = [-1, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49];
+function rawModules(v) { var r = (16 * v + 128) * v + 64; if (v >= 2) { var n = Math.floor(v / 7) + 2; r -= (25 * n - 10) * n - 55; if (v >= 7) r -= 36; } return r; }
+function dataCw(v) { return Math.floor(rawModules(v) / 8) - ECC_M[v] * BLK_M[v]; }
+function gfMul(x, y) { var z = 0; for (var i = 7; i >= 0; i--) { z = (z << 1) ^ ((z >>> 7) * 0x11D); z ^= ((y >>> i) & 1) * x; } return z & 0xFF; }
+function rsDiv(deg) { var r = []; for (var i = 0; i < deg - 1; i++) r.push(0); r.push(1); var root = 1; for (var i = 0; i < deg; i++) { for (var j = 0; j < r.length; j++) { r[j] = gfMul(r[j], root); if (j + 1 < r.length) r[j] ^= r[j + 1]; } root = gfMul(root, 0x02); } return r; }
+function rsRem(data, div) { var r = div.map(function () { return 0; }); data.forEach(function (b) { var f = b ^ r.shift(); r.push(0); div.forEach(function (c, i) { r[i] ^= gfMul(c, f); }); }); return r; }
+function utf8(s) { var b = []; var e = unescape(encodeURIComponent(s)); for (var i = 0; i < e.length; i++) b.push(e.charCodeAt(i)); return b; }
+function alignPos(v) { if (v === 1) return []; var n = Math.floor(v / 7) + 2; var step = (v === 32) ? 26 : Math.ceil((v * 4 + 4) / (n * 2 - 2)) * 2; var r = [6]; for (var p = v * 4 + 10; r.length < n; p -= step) r.splice(1, 0, p); return r; }
+function buat(teks) {
+var bytes = utf8(teks), v, cap;
+for (v = 1; v <= 40; v++) { cap = dataCw(v) * 8; if (4 + (v <= 9 ? 8 : 16) + bytes.length * 8 <= cap) break; }
+if (v > 40) throw new Error('Teks terlalu panjang');
+var bits = [];
+function put(val, len) { for (var i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); }
+put(4, 4); put(bytes.length, v <= 9 ? 8 : 16); bytes.forEach(function (b) { put(b, 8); });
+put(0, Math.min(4, cap - bits.length)); put(0, (8 - bits.length % 8) % 8);
+for (var pad = 0xEC; bits.length < cap; pad ^= 0xEC ^ 0x11) put(pad, 8);
+var data = []; for (var i = 0; i < bits.length; i += 8) { var x = 0; for (var j = 0; j < 8; j++) x = (x << 1) | bits[i + j]; data.push(x); }
+// blok dan RS
+var nb = BLK_M[v], ecl = ECC_M[v], raw = Math.floor(rawModules(v) / 8), nShort = nb - raw % nb, shortLen = Math.floor(raw / nb);
+var div = rsDiv(ecl), blocks = [], k = 0;
+for (var i = 0; i < nb; i++) { var d = data.slice(k, k + shortLen - ecl + (i < nShort ? 0 : 1)); k += d.length; var e = rsRem(d, div); if (i < nShort) d.push(0); blocks.push(d.concat(e)); }
+var cw = [];
+for (var i = 0; i < blocks[0].length; i++) blocks.forEach(function (b, j) { if (i !== shortLen - ecl || j >= nShort) cw.push(b[i]); });
+// matriks
+var size = v * 4 + 17, M = [], F = [];
+for (var y = 0; y < size; y++) { M.push(new Array(size).fill(false)); F.push(new Array(size).fill(false)); }
+function set(x, y, d) { M[y][x] = d; F[y][x] = true; }
+for (var i = 0; i < size; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+function finder(cx, cy) { for (var dy = -4; dy <= 4; dy++) for (var dx = -4; dx <= 4; dx++) { var d = Math.max(Math.abs(dx), Math.abs(dy)), xx = cx + dx, yy = cy + dy; if (xx >= 0 && xx < size && yy >= 0 && yy < size) set(xx, yy, d !== 2 && d !== 4); } }
+finder(3, 3); finder(size - 4, 3); finder(3, size - 4);
+var ap = alignPos(v);
+for (var i = 0; i < ap.length; i++) for (var j = 0; j < ap.length; j++) { if ((i === 0 && j === 0) || (i === 0 && j === ap.length - 1) || (i === ap.length - 1 && j === 0)) continue; for (var dy = -2; dy <= 2; dy++) for (var dx = -2; dx <= 2; dx++) set(ap[i] + dx, ap[j] + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1); }
+function format(mask) { var d = (0 << 3) | mask; var r = d; for (var i = 0; i < 10; i++) r = (r << 1) ^ ((r >>> 9) * 0x537); var b = ((d << 10) | r) ^ 0x5412;
+for (var i = 0; i <= 5; i++) set(8, i, ((b >>> i) & 1) !== 0); set(8, 7, ((b >>> 6) & 1) !== 0); set(8, 8, ((b >>> 7) & 1) !== 0); set(7, 8, ((b >>> 8) & 1) !== 0);
+for (var i = 9; i < 15; i++) set(14 - i, 8, ((b >>> i) & 1) !== 0);
+for (var i = 0; i < 8; i++) set(size - 1 - i, 8, ((b >>> i) & 1) !== 0);
+for (var i = 8; i < 15; i++) set(8, size - 15 + i, ((b >>> i) & 1) !== 0);
+set(8, size - 8, true); }
+format(0);
+if (v >= 7) { var r = v; for (var i = 0; i < 12; i++) r = (r << 1) ^ ((r >>> 11) * 0x1F25); var vb = (v << 12) | r; for (var i = 0; i < 18; i++) { var bt = ((vb >>> i) & 1) !== 0, a = size - 11 + i % 3, b2 = Math.floor(i / 3); set(a, b2, bt); set(b2, a, bt); } }
+// data
+var idx = 0;
+for (var right = size - 1; right >= 1; right -= 2) { if (right === 6) right = 5; for (var vert = 0; vert < size; vert++) for (var j = 0; j < 2; j++) { var x = right - j, up = ((right + 1) & 2) === 0, y = up ? size - 1 - vert : vert; if (!F[y][x] && idx < cw.length * 8) { M[y][x] = ((cw[idx >>> 3] >>> (7 - (idx & 7))) & 1) !== 0; idx++; } } }
+function applyMask(m) { for (var y = 0; y < size; y++) for (var x = 0; x < size; x++) { var inv; switch (m) { case 0: inv = (x + y) % 2 === 0; break; case 1: inv = y % 2 === 0; break; case 2: inv = x % 3 === 0; break; case 3: inv = (x + y) % 3 === 0; break; case 4: inv = (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0; break; case 5: inv = x * y % 2 + x * y % 3 === 0; break; case 6: inv = (x * y % 2 + x * y % 3) % 2 === 0; break; default: inv = ((x + y) % 2 + x * y % 3) % 2 === 0; } if (!F[y][x] && inv) M[y][x] = !M[y][x]; } }
+function penalty() { var p = 0, dark = 0;
+function runs(get) { for (var a = 0; a < size; a++) { var cnt = 1; for (var b = 1; b <= size; b++) { if (b < size && get(a, b) === get(a, b - 1)) cnt++; else { if (cnt >= 5) p += cnt - 2; cnt = 1; } } } }
+runs(function (a, b) { return M[a][b]; }); runs(function (a, b) { return M[b][a]; });
+for (var y = 0; y < size - 1; y++) for (var x = 0; x < size - 1; x++) { var c = M[y][x]; if (c === M[y][x + 1] && c === M[y + 1][x] && c === M[y + 1][x + 1]) p += 3; }
+var pat1 = [1, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0], pat2 = [0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 1];
+for (var a = 0; a < size; a++) for (var b = 0; b + 11 <= size; b++) { var h1 = true, h2 = true, v1 = true, v2 = true; for (var k2 = 0; k2 < 11; k2++) { var hv = M[a][b + k2] ? 1 : 0, vv = M[b + k2][a] ? 1 : 0; if (hv !== pat1[k2]) h1 = false; if (hv !== pat2[k2]) h2 = false; if (vv !== pat1[k2]) v1 = false; if (vv !== pat2[k2]) v2 = false; } p += 40 * ((h1 ? 1 : 0) + (h2 ? 1 : 0) + (v1 ? 1 : 0) + (v2 ? 1 : 0)); }
+for (var y = 0; y < size; y++) for (var x = 0; x < size; x++) if (M[y][x]) dark++;
+var total = size * size; p += (Math.ceil(Math.abs(dark * 20 - total * 10) / total) - 1) * 10; return p; }
+var best = 0, bestP = Infinity;
+for (var m = 0; m < 8; m++) { applyMask(m); format(m); var pp = penalty(); if (pp < bestP) { bestP = pp; best = m; } applyMask(m); }
+applyMask(best); format(best);
+return { ukuran: size, versi: v, modul: M };
+}
+return { buat: buat };
+})();
+
+function qCrc(s) { var c = 0xFFFF; for (var i = 0; i < s.length; i++) { c ^= s.charCodeAt(i) << 8; for (var j = 0; j < 8; j++) c = (c & 0x8000) ? ((c << 1) ^ 0x1021) & 0xFFFF : (c << 1) & 0xFFFF; } var h = c.toString(16).toUpperCase(); while (h.length < 4) h = '0' + h; return h; }
+function qTlv(s) { var o = [], i = 0; while (i < s.length) { if (i + 4 > s.length) return null; var t = s.substr(i, 2), l = parseInt(s.substr(i + 2, 2), 10); if (!/^\d\d$/.test(t) || !/^\d\d$/.test(s.substr(i + 2, 2)) || i + 4 + l > s.length) return null; o.push([t, s.substr(i + 4, l)]); i += 4 + l; } return o; }
+function qCari(daftar, t) { for (var i = 0; i < daftar.length; i++) if (daftar[i][0] === t) return daftar[i][1]; return null; }
+function qSusun(daftar) { return daftar.map(function (x) { var l = String(x[1].length); return x[0] + (l.length < 2 ? '0' + l : l) + x[1]; }).join(''); }
+// Periksa teks QRIS: utuh, milik toko (NMID + akun GoPay), dan baca nominal, nomor tagihan, batas waktu.
+function periksaQris(teks, nmid, akun) {
+var s = String(teks || '').replace(/[\s​-‏⁠-⁤﻿]+$/, '').replace(/^[\s​-‏⁠-⁤﻿]+/, '');
+var h = { ok: false, alasan: '', teks: s, jenis: '', nominal: 0, ref: '', batas: 0, nama: '' };
+if (!/^000201/.test(s) || s.length < 60 || s.length > 512) { h.alasan = 'bukan teks QRIS'; return h; }
+if (s.substr(s.length - 8, 4) !== '6304' || qCrc(s.substring(0, s.length - 4)) !== s.substr(s.length - 4).toUpperCase()) { h.alasan = 'teks QRIS rusak atau terpotong (CRC tidak cocok)'; return h; }
+var d = qTlv(s);
+if (!d) { h.alasan = 'susunan QRIS tidak sah'; return h; }
+var t51 = qTlv(qCari(d, '51') || ''), t26 = qTlv(qCari(d, '26') || '');
+if (!t51 || qCari(t51, '02') !== nmid) { h.alasan = 'NMID bukan milik toko'; return h; }
+if (!t26 || qCari(t26, '00') !== 'COM.GO-JEK.WWW' || qCari(t26, '01') !== akun) { h.alasan = 'akun GoPay bukan milik toko'; return h; }
+if (qCari(d, '53') !== '360') { h.alasan = 'mata uang bukan rupiah'; return h; }
+if (qCari(d, '55') || qCari(d, '56') || qCari(d, '57')) { h.alasan = 'QRIS memuat biaya tambahan'; return h; }
+var t01 = qCari(d, '01');
+h.jenis = t01 === '12' ? 'dinamis' : (t01 === '11' ? 'statis' : '');
+if (!h.jenis) { h.alasan = 'jenis QRIS tidak dikenal'; return h; }
+var nom = qCari(d, '54');
+if (nom !== null) { if (!/^\d+(\.00?)?$/.test(nom)) { h.alasan = 'nominal tidak sah'; return h; } h.nominal = parseInt(nom, 10); }
+h.nama = qCari(d, '59') || '';
+var t62 = qTlv(qCari(d, '62') || '') || [];
+var ref = qCari(t62, '50') || '';
+var m = /^A1(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/.exec(ref);
+if (m) { h.ref = ref; h.batas = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) + 24 * 3600000; }
+h.ok = true; return h;
+}
+// QRIS statis toko -> QRIS bernominal (tag 01 = 12, tag 54 setelah 53, CRC dihitung ulang).
+function keDinamis(statis, nominal) {
+var d = qTlv(statis.substring(0, statis.length - 4).replace(/6304$/, ''));
+if (!d || !(nominal > 0) || nominal !== Math.round(nominal)) return '';
+var hasil = [];
+d.forEach(function (x) { if (['54', '55', '56', '57', '63'].indexOf(x[0]) >= 0) return; if (x[0] === '01') { hasil.push(['01', '12']); return; } hasil.push(x); if (x[0] === '53') hasil.push(['54', String(nominal)]); });
+var s = qSusun(hasil) + '6304';
+return s + qCrc(s);
+}
+
+(function () {
+var NMID = 'ID1024335243738', AKUN = '936009143935999826', NAMA = 'AnD 88, GREGED';
+var isi = document.getElementById('isi');
+function el(tag, kelas, teks) { var e = document.createElement(tag); if (kelas) e.className = kelas; if (teks !== undefined) e.textContent = teks; return e; }
+function galat(pesan) { isi.appendChild(el('div', 'galat', pesan)); }
+function rp(x) { return 'Rp' + String(x).replace(/\B(?=(\d{3})+(?!\d))/g, '.'); }
+var p = {};
+location.hash.replace(/^#/, '').split('&').forEach(function (b) { var i = b.indexOf('='); if (i > 0) { try { p[b.substring(0, i)] = decodeURIComponent(b.substring(i + 1)); } catch (e) {} } });
+if (history.replaceState) { /* tautan tetap utuh agar bisa dibuka ulang */ }
+var h = periksaQris(p.q || '', NMID, AKUN);
+if (!h.ok) { galat('Tautan pembayaran ini tidak sah (' + (h.alasan || 'kosong') + '). JANGAN membayar. Hubungi toko lewat WhatsApp.'); return; }
+if (h.jenis !== 'dinamis' || !(h.nominal > 0)) { galat('Tautan ini tidak memuat nominal tagihan. Hubungi toko lewat WhatsApp.'); return; }
+var lewat = h.batas > 0 && Date.now() > h.batas;
+var no = String(p.no || '').replace(/[^0-9A-Za-z-]/g, '').substring(0, 20);
+var k = el('div', 'kartu');
+k.appendChild(el('div', 'kecil', 'Total bayar (sudah termasuk kode unik)'));
+k.appendChild(el('div', 'nominal', rp(h.nominal)));
+var rinci = [['Penerima', h.nama], ['NMID', NMID]];
+if (no) rinci.unshift(['No. pesanan', no]);
+if (h.batas) { var d = new Date(h.batas); var pad = function (n) { return n < 10 ? '0' + n : '' + n; }; rinci.push(['Berlaku sampai', pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes())]); }
+rinci.forEach(function (r) { var b = el('div', 'baris'); b.appendChild(el('span', '', r[0])); b.appendChild(el('strong', '', r[1])); k.appendChild(b); });
+isi.appendChild(k);
+if (lewat) { galat('Tagihan QRIS ini sudah kedaluwarsa. Minta tautan baru ke toko lewat WhatsApp, atau bayar saat ambil barang.'); return; }
+var q = QRB.buat(h.teks), skala = 8, tepi = 4, n = q.ukuran, ukuran = (n + tepi * 2) * skala;
+var c = document.createElement('canvas'); c.width = ukuran; c.height = ukuran;
+var g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, ukuran, ukuran); g.fillStyle = '#000';
+for (var y = 0; y < n; y++) for (var x = 0; x < n; x++) if (q.modul[y][x]) g.fillRect((x + tepi) * skala, (y + tepi) * skala, skala, skala);
+var url = c.toDataURL('image/png');
+var k2 = el('div', 'kartu');
+var img = el('img'); img.id = 'qr'; img.src = url; img.alt = 'QRIS ' + rp(h.nominal);
+k2.appendChild(img);
+var a = el('a', 'tombol', 'Simpan gambar QRIS'); a.href = url; a.download = 'QRIS-' + (no || 'AnD88') + '-' + h.nominal + '.png';
+k2.appendChild(a);
+k2.appendChild(el('div', 'peringatan', 'Sebelum membayar, pastikan nama penerima di aplikasi pembayaran adalah ' + NAMA + ' dan nominalnya ' + rp(h.nominal) + '.'));
+isi.appendChild(k2);
+var k3 = el('div', 'kartu');
+k3.appendChild(el('strong', '', 'Cara bayar'));
+var ol = el('ol');
+['Dibuka di HP lain: pindai QR di atas langsung dari layar.', 'Dibuka di HP yang sama: tekan Simpan gambar QRIS (atau tekan lama gambar lalu simpan).', 'Buka GoPay, DANA, OVO, ShopeePay, atau m-banking, pilih Bayar/Scan, lalu pilih gambar dari galeri.', 'Nominal sudah terisi. Periksa nama penerima, lalu bayar.', 'Bukti bayar tidak perlu dikirim. Toko menerima pemberitahuan otomatis.'].forEach(function (t) { ol.appendChild(el('li', '', t)); });
+k3.appendChild(ol);
+isi.appendChild(k3);
+})();
+</script>
+</body>
+</html>
