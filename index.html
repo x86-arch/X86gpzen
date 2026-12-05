@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
 <meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
 <title>Bayar QRIS - AnD 88</title>
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Roboto,sans-serif;background:#f4f1ea;color:#1e1b16}
@@ -129,6 +130,36 @@ d.forEach(function (x) { if (['54', '55', '56', '57', '63'].indexOf(x[0]) >= 0) 
 var s = qSusun(hasil) + '6304';
 return s + qCrc(s);
 }
+var QRIS_TOKO = '00020101021126610014COM.GO-JEK.WWW01189360091439359998260210G9359998260303UMI51440014ID.CO.QRIS.WWW0215ID10243352437380303UMI5204549953033605802ID5914AnD 88, GREGED6007CIREBON61054517262070703A016304F426';
+// Susun QRIS bernominal dari cetakan toko: tag 01 = 12, tag 54 = nominal, tag 62.50 = nomor tagihan (bila ada). Persis seperti Tagih GoPay.
+function susunQris(nominal, ref) {
+var d = qTlv(QRIS_TOKO.substring(0, QRIS_TOKO.length - 4).replace(/6304$/, ''));
+if (!d || !(nominal > 0) || nominal !== Math.round(nominal) || nominal > 99999999) return '';
+if (ref && !/^A[0-9]{15}[A-Za-z0-9]{1,30}$/.test(ref)) return '';
+var hasil = [];
+d.forEach(function (x) {
+if (['54', '55', '56', '57', '63'].indexOf(x[0]) >= 0) return;
+if (x[0] === '01') { hasil.push(['01', '12']); return; }
+if (x[0] === '62') { var s = (qTlv(x[1]) || []).filter(function (y) { return y[0] !== '50'; }); if (ref) s.unshift(['50', ref]); if (s.length) hasil.push(['62', qSusun(s)]); return; }
+hasil.push(x);
+if (x[0] === '53') hasil.push(['54', String(nominal)]);
+});
+var t = qSusun(hasil) + '6304';
+return t + qCrc(t);
+}
+var B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+function b64e(s) { var o = '', i = 0; while (i < s.length) { var a = s.charCodeAt(i++), b = s.charCodeAt(i++), c = s.charCodeAt(i++); var n = (a << 16) | ((b || 0) << 8) | (c || 0); o += B64.charAt((n >> 18) & 63) + B64.charAt((n >> 12) & 63) + (isNaN(b) ? '' : B64.charAt((n >> 6) & 63)) + (isNaN(c) ? '' : B64.charAt(n & 63)); } return o; }
+function b64d(s) { if (!/^[A-Za-z0-9_-]*$/.test(s)) return null; var o = '', bits = 0, v = 0; for (var i = 0; i < s.length; i++) { v = (v << 6) | B64.indexOf(s.charAt(i)); bits += 6; if (bits >= 8) { bits -= 8; o += String.fromCharCode((v >> bits) & 255); } } return o; }
+// Token tautan: 1|nominal(36)|ref|no|batas(36)
+function buatToken(nominal, ref, no, batas) { return b64e(['1', nominal.toString(36), ref || '', String(no || '').replace(/[^0-9-]/g, ''), batas ? Math.floor(batas / 60000).toString(36) : ''].join('|')); }
+function bacaToken(tok) {
+var s = b64d(String(tok || '')); if (s === null) return null;
+var p = s.split('|'); if (p.length !== 5 || p[0] !== '1') return null;
+if (!/^[0-9a-z]{1,7}$/.test(p[1]) || !/^[0-9-]{0,20}$/.test(p[3]) || !/^[0-9a-z]{0,10}$/.test(p[4])) return null;
+var nominal = parseInt(p[1], 36), teks = susunQris(nominal, p[2]);
+if (!teks) return null;
+return { nominal: nominal, ref: p[2], no: p[3], batas: p[4] ? parseInt(p[4], 36) * 60000 : 0, teks: teks };
+}
 
 (function () {
 var NMID = 'ID1024335243738', AKUN = '936009143935999826', NAMA = 'AnD 88, GREGED';
@@ -136,39 +167,45 @@ var isi = document.getElementById('isi');
 function el(tag, kelas, teks) { var e = document.createElement(tag); if (kelas) e.className = kelas; if (teks !== undefined) e.textContent = teks; return e; }
 function galat(pesan) { isi.appendChild(el('div', 'galat', pesan)); }
 function rp(x) { return 'Rp' + String(x).replace(/\B(?=(\d{3})+(?!\d))/g, '.'); }
+function pad(n) { return n < 10 ? '0' + n : '' + n; }
 var p = {};
 location.hash.replace(/^#/, '').split('&').forEach(function (b) { var i = b.indexOf('='); if (i > 0) { try { p[b.substring(0, i)] = decodeURIComponent(b.substring(i + 1)); } catch (e) {} } });
-if (history.replaceState) { /* tautan tetap utuh agar bisa dibuka ulang */ }
-var h = periksaQris(p.q || '', NMID, AKUN);
-if (!h.ok) { galat('Tautan pembayaran ini tidak sah (' + (h.alasan || 'kosong') + '). JANGAN membayar. Hubungi toko lewat WhatsApp.'); return; }
-if (h.jenis !== 'dinamis' || !(h.nominal > 0)) { galat('Tautan ini tidak memuat nominal tagihan. Hubungi toko lewat WhatsApp.'); return; }
-var lewat = h.batas > 0 && Date.now() > h.batas;
-var no = String(p.no || '').replace(/[^0-9A-Za-z-]/g, '').substring(0, 20);
+var teks = '', no = '', batas = 0;
+if (p.k) {
+var t = bacaToken(p.k);
+if (!t) { galat('Tautan pembayaran ini rusak atau tidak sah. JANGAN membayar. Minta tautan baru ke toko lewat WhatsApp.'); return; }
+teks = t.teks; no = t.no; batas = t.batas;
+} else if (p.q) { galat('Tautan pembayaran versi lama sudah tidak berlaku. JANGAN membayar dengan QR lama. Minta tautan baru ke toko lewat WhatsApp.'); return;
+} else { galat('Tautan tidak lengkap. Minta tautan baru ke toko lewat WhatsApp.'); return; }
+var h = periksaQris(teks, NMID, AKUN);
+if (!h.ok || h.jenis !== 'dinamis' || !(h.nominal > 0)) { galat('Tautan pembayaran ini tidak sah. JANGAN membayar. Hubungi toko lewat WhatsApp.'); return; }
+batas = batas || h.batas;
 var k = el('div', 'kartu');
-k.appendChild(el('div', 'kecil', 'Total bayar (sudah termasuk kode unik)'));
+k.appendChild(el('div', 'kecil', 'Total bayar'));
 k.appendChild(el('div', 'nominal', rp(h.nominal)));
 var rinci = [['Penerima', h.nama], ['NMID', NMID]];
 if (no) rinci.unshift(['No. pesanan', no]);
-if (h.batas) { var d = new Date(h.batas); var pad = function (n) { return n < 10 ? '0' + n : '' + n; }; rinci.push(['Berlaku sampai', pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes())]); }
+if (batas) { var d = new Date(batas); rinci.push(['Berlaku sampai', pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes())]); }
 rinci.forEach(function (r) { var b = el('div', 'baris'); b.appendChild(el('span', '', r[0])); b.appendChild(el('strong', '', r[1])); k.appendChild(b); });
 isi.appendChild(k);
-if (lewat) { galat('Tagihan QRIS ini sudah kedaluwarsa. Minta tautan baru ke toko lewat WhatsApp, atau bayar saat ambil barang.'); return; }
-var q = QRB.buat(h.teks), skala = 8, tepi = 4, n = q.ukuran, ukuran = (n + tepi * 2) * skala;
-var c = document.createElement('canvas'); c.width = ukuran; c.height = ukuran;
-var g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, ukuran, ukuran); g.fillStyle = '#000';
+if (batas && Date.now() > batas) { galat('Tagihan QRIS ini sudah kedaluwarsa. Minta tautan baru ke toko lewat WhatsApp, atau bayar saat ambil barang.'); return; }
+var q = QRB.buat(teks), skala = 8, tepi = 4, n = q.ukuran, ukuran = (n + tepi * 2) * skala;
+var cv = document.createElement('canvas'); cv.width = ukuran; cv.height = ukuran;
+var g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, ukuran, ukuran); g.fillStyle = '#000';
 for (var y = 0; y < n; y++) for (var x = 0; x < n; x++) if (q.modul[y][x]) g.fillRect((x + tepi) * skala, (y + tepi) * skala, skala, skala);
-var url = c.toDataURL('image/png');
+var url = cv.toDataURL('image/png');
+teks = ''; q = null;
 var k2 = el('div', 'kartu');
 var img = el('img'); img.id = 'qr'; img.src = url; img.alt = 'QRIS ' + rp(h.nominal);
 k2.appendChild(img);
 var a = el('a', 'tombol', 'Simpan gambar QRIS'); a.href = url; a.download = 'QRIS-' + (no || 'AnD88') + '-' + h.nominal + '.png';
 k2.appendChild(a);
-k2.appendChild(el('div', 'peringatan', 'Sebelum membayar, pastikan nama penerima di aplikasi pembayaran adalah ' + NAMA + ' dan nominalnya ' + rp(h.nominal) + '.'));
+k2.appendChild(el('div', 'peringatan', 'QR ini khusus ' + (no ? 'pesanan ' + no : 'tagihan ini') + '. Jangan memakai QR dari pesanan lain atau yang tersimpan sebelumnya. Sebelum membayar, pastikan aplikasi pembayaran menampilkan penerima ' + NAMA + ' dan nominal ' + rp(h.nominal) + '.'));
 isi.appendChild(k2);
 var k3 = el('div', 'kartu');
 k3.appendChild(el('strong', '', 'Cara bayar'));
 var ol = el('ol');
-['Dibuka di HP lain: pindai QR di atas langsung dari layar.', 'Dibuka di HP yang sama: tekan Simpan gambar QRIS (atau tekan lama gambar lalu simpan).', 'Buka GoPay, DANA, OVO, ShopeePay, atau m-banking, pilih Bayar/Scan, lalu pilih gambar dari galeri.', 'Nominal sudah terisi. Periksa nama penerima, lalu bayar.', 'Bukti bayar tidak perlu dikirim. Toko menerima pemberitahuan otomatis.'].forEach(function (t) { ol.appendChild(el('li', '', t)); });
+['Dibuka di HP lain: pindai QR di atas langsung dari layar.', 'Dibuka di HP yang sama: tekan Simpan gambar QRIS, bayar, lalu hapus gambarnya dari galeri.', 'Buka GoPay, DANA, OVO, ShopeePay, atau m-banking, pilih Bayar/Scan, lalu pilih gambar dari galeri.', 'Nominal sudah terisi. Periksa nama penerima, lalu bayar.', 'Bukti bayar tidak perlu dikirim. Toko menerima pemberitahuan otomatis.'].forEach(function (s) { ol.appendChild(el('li', '', s)); });
 k3.appendChild(ol);
 isi.appendChild(k3);
 })();
